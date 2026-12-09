@@ -2,6 +2,7 @@ const express = require('express');
 const path = require('path');
 const fs = require('fs');
 const multer = require('multer');
+const mediaLibrary = require('./media-library');
 
 // Persistent state file — Railway volume at /data, or local fallback
 const STATE_DIR = process.env.STATE_DIR || (fs.existsSync('/data') ? '/data' : path.join(__dirname, 'data'));
@@ -21,6 +22,13 @@ const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 20 
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(express.static(path.join(__dirname)));
+
+// ---- Media library (backed by the separate media-downloader service) ----
+app.use('/api/media', mediaLibrary({
+  stateDir: STATE_DIR,
+  downloaderUrl: process.env.MEDIA_DOWNLOADER_URL,
+  downloaderKey: process.env.MEDIA_DOWNLOADER_KEY,
+}));
 
 // ---- Persistent state API ----
 app.get('/api/state', (req, res) => {

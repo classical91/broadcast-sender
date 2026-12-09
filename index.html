@@ -92,6 +92,24 @@ textarea:focus{border-color:var(--accent)}
 .group-head:active{background:#0f1116}
 .grp-chevron{font-size:9px;color:var(--muted);transition:transform .22s;margin-left:auto;flex-shrink:0;padding:2px 4px}
 .grp-chevron.open{transform:rotate(180deg)}
+.media-form{display:flex;gap:6px;padding:8px 14px}
+.media-form input{flex:1;background:var(--surface);border:1px solid var(--border);border-radius:7px;color:var(--text);font-family:'IBM Plex Mono',monospace;font-size:11px;padding:6px 8px;outline:none;min-width:0}
+.media-form input:focus{border-color:var(--accent)}
+.media-form input::placeholder{color:var(--muted)}
+.small-btn{background:var(--surface);border:1px solid var(--border);border-radius:7px;color:var(--text);font-family:'IBM Plex Mono',monospace;font-size:11px;padding:5px 9px;cursor:pointer;flex-shrink:0;transition:border-color .2s,color .2s}
+.small-btn:hover{border-color:var(--accent);color:var(--accent)}
+.small-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.small-btn.danger:hover{border-color:var(--red);color:var(--red)}
+.small-btn:disabled{opacity:.5;cursor:not-allowed}
+.media-list{max-height:260px;overflow-y:auto;padding:0 14px 8px;display:flex;flex-direction:column;gap:6px;scrollbar-width:thin;scrollbar-color:var(--border) transparent}
+.media-item{display:flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:6px}
+.media-thumb{width:52px;height:52px;border-radius:6px;background:#0a0c10;object-fit:cover;flex-shrink:0;display:flex;align-items:center;justify-content:center;font-size:18px;color:var(--muted)}
+.media-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.media-title{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.media-sub{font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.media-actions{display:flex;gap:4px;flex-shrink:0}
+.media-empty{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--muted);padding:4px 2px 8px}
+.msg-bubble video{max-width:100%;border-radius:8px;margin-bottom:6px;display:block}
 .toast{position:fixed;bottom:70px;left:50%;transform:translateX(-50%);background:#333;color:#fff;padding:7px 14px;border-radius:8px;font-size:12px;font-family:'IBM Plex Mono',monospace;opacity:0;transition:opacity .3s;pointer-events:none;z-index:99}
 .toast.show{opacity:1}
 </style>
@@ -114,6 +132,18 @@ textarea:focus{border-color:var(--accent)}
  <div class="groups-panel-wrap" id="groupsPanelWrap" style="display:none">
   <div class="groups-panel" id="groupsPanel"></div>
   <button class="add-group-btn" onclick="addGroup()">+ Add Group</button>
+ </div>
+ <div class="channels-bar" id="mediaBar" onclick="toggleMediaPanel(event)">
+  <span class="channels-bar-label">&#127902; Media Library</span>
+  <span class="channels-badge" id="mediaCount">0</span>
+  <span class="channels-chevron" id="mediaChevron">&#9660;</span>
+ </div>
+ <div class="groups-panel-wrap" id="mediaPanelWrap" style="display:none">
+  <div class="media-form">
+   <input type="url" id="mediaUrl" placeholder="Instagram / TikTok / X / YouTube link" onkeydown="if(event.key==='Enter')importMedia()" />
+   <button class="small-btn primary" id="mediaGo" onclick="importMedia()">&#11015; Get</button>
+  </div>
+  <div class="media-list" id="mediaList"></div>
  </div>
  <div class="messages" id="messages">
   <div class="empty-state" id="emptyState"><div class="icon">&#128752;</div><p>messages broadcast here</p></div>
@@ -351,6 +381,9 @@ const params = new URLSearchParams(location.search);
 if (params.get('shared') === 'text') {
   input.value = decodeURIComponent(params.get('text') || '');
   history.replaceState({},'','/');
+  // A link shared from Instagram/TikTok/X/YouTube goes to the Media Library instead
+  const link = (input.value.match(/https?:\/\/[^\s]*(instagram\.com|tiktok\.com|x\.com|twitter\.com|youtube\.com|youtu\.be)[^\s]*/i) || [])[0];
+  if (link) { input.value = ''; setTimeout(() => { $('mediaUrl').value = link; toggleMediaPanel(); }, 0); }
   setTimeout(() => input.focus(), 300);
 } else if (params.get('shared') === 'photo') {
   const key = params.get('key') || '', caption = decodeURIComponent(params.get('caption') || '');
@@ -426,7 +459,115 @@ function bbl(text,photo,cls,txt){
   messages.appendChild(wrap); messages.scrollTop=messages.scrollHeight; return wrap;
 }
 function tag(el,cls,txt){const t=el.querySelector('[data-tag]');if(!t)return;t.className='tag tag-'+cls;t.textContent=txt;}
-function esc(s){return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\n/g,'<br>');}
+// ---- Media library ----
+let mediaItems = [], mediaPoll = null;
+const PLATFORM_ICON = { instagram: '&#128247;', tiktok: '&#127925;', x: '&#120143;', youtube: '&#9654;', other: '&#127760;' };
+
+function toggleMediaPanel(e) {
+  if (e) e.stopPropagation();
+  const wrap = $('mediaPanelWrap'), open = wrap.style.display === 'none';
+  wrap.style.display = open ? 'block' : 'none';
+  $('mediaChevron').classList.toggle('open', open);
+  if (open) loadMedia();
+}
+
+async function loadMedia() {
+  try {
+    const r = await fetch('/api/media');
+    if (!r.ok) return;
+    mediaItems = (await r.json()).items || [];
+    renderMedia();
+  } catch {}
+  clearTimeout(mediaPoll);
+  if (mediaItems.some(i => i.status === 'downloading')) mediaPoll = setTimeout(loadMedia, 3000);
+}
+
+function fileUrl(it, f) { return '/api/media/' + it.id + '/files/' + encodeURIComponent(f.name); }
+
+function renderMedia() {
+  $('mediaCount').textContent = mediaItems.filter(i => i.status === 'ready').length;
+  const list = $('mediaList');
+  if (!mediaItems.length) { list.innerHTML = '<div class="media-empty">Paste a link above to save media here.</div>'; return; }
+  list.innerHTML = mediaItems.map(it => {
+    const f = it.files[0];
+    let thumb = '<div class="media-thumb">' + (PLATFORM_ICON[it.platform] || PLATFORM_ICON.other) + '</div>';
+    if (f && f.mimetype.startsWith('image/')) thumb = '<img class="media-thumb" src="' + fileUrl(it, f) + '" loading="lazy" />';
+    else if (f && f.mimetype.startsWith('video/')) thumb = '<video class="media-thumb" src="' + fileUrl(it, f) + '#t=0.5" preload="metadata" muted playsinline></video>';
+    const title = it.title || it.url;
+    let sub = it.platform + (it.uploader ? ' &middot; ' + esc(it.uploader) : '');
+    if (it.status === 'downloading') sub = '&#8987; downloading&hellip;';
+    else if (it.status === 'error') sub = '<span style="color:var(--red)">' + esc(it.error || 'failed') + '</span>';
+    else {
+      sub += ' &middot; ' + it.files.length + ' file' + (it.files.length > 1 ? 's' : '') + ' &middot; ' + fmtSize(it.files.reduce((a, f) => a + f.size, 0));
+      const last = (it.broadcasts || []).slice(-1)[0];
+      if (last) sub += ' &middot; sent ' + last.sent + '/' + last.total;
+    }
+    return '<div class="media-item">' + thumb +
+      '<div class="media-info"><div class="media-title" title="' + escAttr(it.url) + '">' + esc(title) + '</div><div class="media-sub">' + sub + '</div></div>' +
+      '<div class="media-actions">' +
+      (it.status === 'ready' ? '<button class="small-btn" onclick="useCaption(\'' + it.id + '\')" title="Copy original caption into composer">&#9997;</button>' +
+        '<button class="small-btn primary" onclick="broadcastMedia(\'' + it.id + '\')" title="Broadcast to enabled groups">&#128225;</button>' : '') +
+      '<button class="small-btn danger" onclick="deleteMedia(\'' + it.id + '\')" title="Delete">&#10005;</button>' +
+      '</div></div>';
+  }).join('');
+}
+
+async function importMedia() {
+  const el = $('mediaUrl'), url = el.value.trim();
+  if (!url) { try { el.value = (await navigator.clipboard.readText()).trim(); } catch {} return el.focus(); }
+  $('mediaGo').disabled = true;
+  try {
+    const r = await fetch('/api/media/import', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url }) });
+    const d = await r.json();
+    if (!r.ok) throw new Error(d.error || 'HTTP ' + r.status);
+    el.value = ''; toast('Downloading...');
+    loadMedia();
+  } catch (e) { toast(e.message.slice(0, 80)); }
+  $('mediaGo').disabled = false;
+}
+
+function useCaption(id) {
+  const it = mediaItems.find(i => i.id === id); if (!it) return;
+  input.value = (it.caption || it.title || '').slice(0, 1024);
+  input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 120) + 'px';
+  input.focus();
+}
+
+async function broadcastMedia(id) {
+  const it = mediaItems.find(i => i.id === id); if (!it) return;
+  const token = $('botToken').value.trim(), targets = getTargets(), caption = input.value.trim();
+  if (!token) return alert('Enter your bot token.');
+  if (!targets.length) return alert('Enable a group and add at least one Chat ID.');
+  if (!confirm('Broadcast "' + (it.title || 'this media').slice(0, 60) + '" to ' + targets.length + ' chat(s)?' + (caption ? '' : '\n\nNo caption: type one in the composer first if you want one.'))) return;
+  input.value = ''; input.style.height = 'auto';
+  if (!emptyRemoved) { const e = $('emptyState'); if (e) e.remove(); emptyRemoved = true; }
+  const msgEl = bbl(caption, null, 'pending', 'sending...');
+  const f = it.files[0];
+  if (f) {
+    const node = document.createElement(f.mimetype.startsWith('video/') ? 'video' : 'img');
+    node.src = fileUrl(it, f); if (node.tagName === 'VIDEO') { node.controls = true; node.playsInline = true; }
+    msgEl.querySelector('.msg-bubble').prepend(node);
+  }
+  try {
+    const r = await fetch('/api/media/' + id + '/send', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, targets, caption }) });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    tag(msgEl, d.sent > 0 ? 'ok' : 'err', d.sent > 0 ? 'sent ' + d.sent + '/' + d.total : (d.errors || ['failed'])[0]);
+  } catch (e) { tag(msgEl, 'err', e.message.slice(0, 60)); }
+  loadMedia();
+}
+
+async function deleteMedia(id) {
+  const it = mediaItems.find(i => i.id === id);
+  if (!confirm('Delete "' + ((it && it.title) || 'this media').slice(0, 60) + '" from the library?')) return;
+  await fetch('/api/media/' + id, { method: 'DELETE' }).catch(() => {});
+  loadMedia();
+}
+
+function fmtSize(b) { return b > 1048576 ? (b / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(b / 1024)) + ' KB'; }
+function escAttr(s) { return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+loadMedia();
 function toast(msg){const t=$('toast');t.textContent=msg;t.classList.add('show');setTimeout(()=>t.classList.remove('show'),2000);}
 </script>
 </body>
